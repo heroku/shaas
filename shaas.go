@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	p "path"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -58,6 +59,13 @@ func main() {
 		log.Println("at=slugonly.disabled")
 	}
 
+	if os.Getenv("OOM_FORCE") == "true" {
+		log.Println("at=oom-force.enabled")
+		go force_OOM()
+	} else {
+		log.Println("at=oom-force.disabled")
+	}
+
 	http.HandleFunc("/health", handleHealth)
 	http.HandleFunc("/>/exit", authorize(handleExit))
 	http.HandleFunc("/", authorize(handleAny))
@@ -69,6 +77,36 @@ func main() {
 	}
 
 	select {}
+}
+
+// force_OOM waits three minutes, then allocates memory until the process
+// is killed by the OS. References are retained and each page is written so
+// the allocator cannot reclaim or leave the memory uncommitted.
+func force_OOM() {
+	const (
+		delay     = 3 * time.Minute
+		chunkSize = 10 << 20 // 10 MiB
+		pageSize  = 4096
+	)
+
+	log.Printf("at=oom-force.scheduled delay=%s", delay)
+	time.Sleep(delay)
+
+	// Stop the collector from working against the growing heap.
+	debug.SetGCPercent(-1)
+	log.Println("at=oom-force.started")
+
+	chunks := make([][]byte, 0)
+	allocated := 0
+	for {
+		buf := make([]byte, chunkSize)
+		for i := 0; i < len(buf); i += pageSize {
+			buf[i] = 1
+		}
+		chunks = append(chunks, buf)
+		allocated += chunkSize
+		log.Printf("at=oom-force.allocated bytes=%d", allocated)
+	}
 }
 
 func authorize(handler func(http.ResponseWriter, *http.Request)) func(res http.ResponseWriter, req *http.Request) {
